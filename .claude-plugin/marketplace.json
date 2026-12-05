@@ -16,6 +16,11 @@
       "name": "context-pane",
       "source": "./plugins/context-pane",
       "description": "Shows what the conversation's context holds in a side pane: files, skills, MCP servers and memory files"
+    },
+    {
+      "name": "context-line",
+      "source": "./plugins/context-line",
+      "description": "Shows the memory files, skills and MCP servers in the context as one line under the prompt"
     }
   ]
 }

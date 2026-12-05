@@ -1,0 +1,6 @@
+{
+  "name": "context-line",
+  "version": "0.1.0",
+  "description": "Shows the memory files, skills and MCP servers in the context as one line under the prompt",
+  "types": "./types/index.d.ts"
+}
