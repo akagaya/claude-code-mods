@@ -29,6 +29,18 @@ Claude Code で次を実行します。
 
 どの mod も、次に起動した Claude Code のセッションから読み込まれます。
 
+## プラグインファイル(dist/)
+
+`dist/` に、各 mod を 1 つのファイルにまとめた `<mod>.plugin` を置いています。mod のフォルダを zip にしたもので、Claude のアプリにプラグインとして保存し、Cowork などで使うためのものです。Cowork で各機能が動くかは未確認です。
+
+`dist/` の中身は、次のコマンドで作り直せます。mod 名を省くと、すべての mod をまとめ直します。
+
+```sh
+scripts/package-plugins.sh [mod 名 ...]
+```
+
+mod を変更したら、`dist/` も作り直してください。
+
 ## 開発
 
 各 mod のフォルダで次を実行します。
