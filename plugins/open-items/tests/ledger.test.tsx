@@ -1,8 +1,8 @@
 import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
-import type { On } from 'claude-code'
+import type { On, PromptAutocompleteInput, PromptAutocompleteResult } from 'claude-code'
 
-import { detectPhrases, EMPTY, parseOp, withAdded, withResolved } from '../hooks/register'
+import { detectPhrases, EMPTY, parseOp, suggest, withAdded, withResolved } from '../hooks/register'
 
 const TOOL = 'mcp__open-items__ledger'
 const START = { cwd: '/work', surface: 'terminal', isInteractive: true } as const
@@ -55,6 +55,7 @@ const world = (on: On): { opened: string[] } => {
   on('turn.start', (_$, e) => ({ turnId: e.turnId }))
   on('turn.complete', (_$, e) => ({ text: e.answer }))
   on('prompt.compose', () => ({ sections: [{ id: 'intro', text: 'base', scope: 'shared' }] }))
+  on('prompt.autocomplete', () => ({ suggestions: [{ text: 'engine' }] }))
   on('ui.render', ($, e) => {
     const { Text } = $.ui.resolve(e)
 
@@ -242,4 +243,39 @@ test('純粋関数: 入力の検証と記録漏れの検出', () => {
   // コードの中の表現は数えない
   expect(detectPhrases('```\n// 要確認\n```\n`未検証` は無関係')).toEqual([])
   expect(detectPhrases('A〜Dのどれで進めますか? Let me know.')).toEqual(['どれで進め', 'let me know'])
+})
+
+test('/q の入力補完: サブコマンドと、close / reopen の後の ID', () => {
+  const two = withAdded(withAdded(EMPTY, 'question', '一つ目', false).ledger, 'assumption', '二つ目', false).ledger
+  const ledger = withResolved(two, 'Q1', 'done', 'user') as typeof two
+
+  expect(suggest(ledger, '/q ', 'c').map(s => s.text)).toEqual(['close'])
+  expect(suggest(ledger, '/q ', 'R').map(s => s.text)).toEqual(['reopen'])
+  // 打ち切ったサブコマンドは出さない
+  expect(suggest(ledger, '/q ', 'add')).toEqual([])
+  // close には開いている項目、reopen には解決済みの項目
+  expect(suggest(ledger, '/q close ', 'q')).toEqual([{ text: 'Q2', description: '二つ目' }])
+  expect(suggest(ledger, '/q reopen ', 'Q')).toEqual([{ text: 'Q1', description: '一つ目' }])
+  // /q 以外や、3 語目以降には出さない
+  expect(suggest(ledger, '/qq ', 'a')).toEqual([])
+  expect(suggest(ledger, '/q add ', 'a')).toEqual([])
+  expect(suggest(ledger, '/q close Q2 ', 'm')).toEqual([])
+})
+
+test('/q の入力補完はエンジンの候補の後ろに足し、ほかの入力では触らない', async ($, on) => {
+  world(on)
+  await $.session.start(START)
+  await $.tool.call({ tool: TOOL, op: 'add', kind: 'question', text: 'A〜Dのどれで進めるか' })
+
+  // テスト用 $ の型に prompt.autocomplete が載っていない(実行時にはある)ので、ここだけ型を足す
+  type Autocomplete = (input: PromptAutocompleteInput) => Promise<PromptAutocompleteResult>
+  const autocomplete = ($.prompt as unknown as { autocomplete: Autocomplete }).autocomplete
+
+  const ids = await autocomplete({ text: '/q close Q', cursor: 10, token: 'Q', start: 9 })
+
+  expect(ids.suggestions).toEqual([{ text: 'engine' }, { text: 'Q1', description: 'A〜Dのどれで進めるか' }])
+
+  const other = await autocomplete({ text: 'hello c', cursor: 7, token: 'c', start: 6 })
+
+  expect(other.suggestions).toEqual([{ text: 'engine' }])
 })

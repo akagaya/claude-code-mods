@@ -198,6 +198,36 @@ export const resolvedSummary = (ledger: Ledger, limit: number): string => {
   return [`解決済み ${resolved.length} 件${more}:`, ...shown.map(item => `- ${resolvedLine(item)}`)].join('\n')
 }
 
+// ---- /q の入力補完 ----
+
+export type Suggestion = { text: string; label?: string; description?: string }
+
+const SUBCOMMANDS: readonly Suggestion[] = [
+  { text: 'add', description: '項目を追加する(分類不可として記録)' },
+  { text: 'close', description: '項目を手動で閉じる' },
+  { text: 'reopen', description: '閉じた項目を開き直す' },
+]
+
+// before はプロンプトのうちトークンより前の部分。/q 以外の入力には何も返さない
+export const suggest = (ledger: Ledger, before: string, token: string): Suggestion[] => {
+  if (new RegExp(`^\\s*/${COMMAND}\\s+$`).test(before)) {
+    const lower = token.toLowerCase()
+
+    return SUBCOMMANDS.filter(sub => sub.text.startsWith(lower) && sub.text !== lower)
+  }
+
+  const target = before.match(new RegExp(`^\\s*/${COMMAND}\\s+(close|reopen)\\s+$`, 'i'))?.[1]
+
+  if (target === undefined) return []
+
+  const upper = token.toUpperCase()
+  const items = target.toLowerCase() === 'close' ? openItems(ledger) : resolvedItems(ledger)
+
+  return items
+    .filter(item => item.id.startsWith(upper) && item.id !== upper)
+    .map(item => ({ text: item.id, description: item.text }))
+}
+
 // ---- 記録漏れの検出 ----
 
 const PHRASES_JA = [
@@ -333,6 +363,7 @@ export const register: Register = on => {
     await $.command.register({
       name: COMMAND,
       description: 'Show or edit the open items ledger (/q, /q add, /q close, /q reopen)',
+      argumentHint: '[add <内容> | close <ID> [理由] | reopen <ID>]',
     })
 
     return started
@@ -477,6 +508,18 @@ export const register: Register = on => {
 
     return { text: USAGE }
   }).catch(() => ({ text: '台帳の操作に失敗しました。' }))
+
+  // /q のサブコマンドと ID を入力補完に出す。トークンは空にならないので、最低 1 文字打つと出る
+  on('prompt.autocomplete', async ($, e, next) => {
+    const offered = await next(e)
+    const before = e.text.slice(0, e.start)
+
+    if (!before.trimStart().startsWith(`/${COMMAND} `)) return offered
+
+    const mine = suggest(await read($, ledgerAtom), before, e.token)
+
+    return mine.length === 0 ? offered : { suggestions: [...offered.suggestions, ...mine] }
+  })
 
   // 入力欄の上の帯: 開いている項目と記録漏れの警告
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {

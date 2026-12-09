@@ -1,6 +1,6 @@
 {
   "name": "open-items",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Keeps a ledger of open questions, assumptions and unverified facts that Claude records, and shows the open ones above the prompt",
   "types": "./types/index.d.ts"
 }
