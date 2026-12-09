@@ -14,6 +14,10 @@ const PANE_COLUMNS = 44
 const BAND_ITEMS = 3
 // ペインに残す解決済みの件数
 const PANE_RESOLVED = 20
+// 帯とペインで ID(Q1 など)に付ける色
+const ID_COLOR = 'suggestion'
+// /q の出力に並べる解決済みの件数
+const COMMAND_RESOLVED = 10
 
 export const KINDS: readonly Kind[] = ['question', 'assumption', 'unverified', 'unclassified']
 
@@ -171,6 +175,29 @@ export const openSummary = (ledger: Ledger): string => {
     : [`開いている項目 ${open.length} 件:`, ...open.map(item => `- ${line(ledger, item)}`)].join('\n')
 }
 
+// 新しく解決したものから。解決の順は記録していないので、記録の新しい順で代える
+export const resolvedItems = (ledger: Ledger): Item[] =>
+  ledger.items.filter(item => item.isResolved).reverse()
+
+const resolvedLine = (item: Item): string => {
+  const by = item.resolvedBy === undefined ? '' : `(${RESOLVER_LABEL[item.resolvedBy]})`
+  const how = item.resolution === undefined ? '' : ` → ${item.resolution}`
+
+  return `${item.id} [${LABEL[item.kind]}] ${item.text}${how}${by}`
+}
+
+// /q の出力に使う、解決済みの一覧
+export const resolvedSummary = (ledger: Ledger, limit: number): string => {
+  const resolved = resolvedItems(ledger)
+
+  if (resolved.length === 0) return '解決済みの項目はありません。'
+
+  const shown = resolved.slice(0, limit)
+  const more = resolved.length > shown.length ? `(新しい ${shown.length} 件を表示)` : ''
+
+  return [`解決済み ${resolved.length} 件${more}:`, ...shown.map(item => `- ${resolvedLine(item)}`)].join('\n')
+}
+
 // ---- 記録漏れの検出 ----
 
 const PHRASES_JA = [
@@ -253,7 +280,7 @@ export const rules = (ledger: Ledger): string =>
 const openPane = ($: Engine) => $.ui.open({ id: PANE, title: PANE_TITLE, columns: PANE_COLUMNS })
 
 const USAGE = [
-  '/q              開いている項目を表示し、ペインを開く',
+  '/q              開いている項目と解決済みの項目を表示し、ペインを開く',
   '/q add <内容>   項目を追加する(分類不可として記録)',
   '/q close <ID> [理由]  項目を手動で閉じる',
   '/q reopen <ID>  閉じた項目を開き直す',
@@ -402,7 +429,7 @@ export const register: Register = on => {
     if (sub === '') {
       await openPane($)
 
-      return { text: openSummary(ledger) }
+      return { text: `${openSummary(ledger)}\n\n${resolvedSummary(ledger, COMMAND_RESOLVED)}` }
     }
 
     if (sub === 'add') {
@@ -474,8 +501,8 @@ export const register: Register = on => {
         )}
         {shown.map(item => (
           <Text key={item.id} wrap="truncate">
-            <Text color={item.isBlocking ? 'warning' : undefined}>{item.isBlocking ? '■' : '□'}</Text>
-            {item.id} {item.text}
+            <Text color={item.isBlocking ? 'warning' : undefined}>{item.isBlocking ? '■' : '□'}</Text>{' '}
+            <Text color={ID_COLOR}>{item.id}</Text> {item.text}
             <Text dimColor> ({LABEL[item.kind]}・{age(ledger, item)})</Text>
           </Text>
         ))}
@@ -496,41 +523,79 @@ export const register: Register = on => {
     const { Box, Text } = $.ui.resolve(e)
     const ledger = await read($, ledgerAtom)
     const open = openItems(ledger)
-    const resolved = ledger.items.filter(item => item.isResolved).slice(-PANE_RESOLVED).reverse()
+    const allResolved = resolvedItems(ledger)
+    const resolved = allResolved.slice(0, PANE_RESOLVED)
 
-    return (
+    // 見出し: 太字の名前と件数、下に区切り線
+    const heading = (name: string, count: number) => (
       <Box flexDirection="column">
         <Text>
-          <Text bold>Open</Text>
-          <Text dimColor> {open.length}</Text>
+          <Text bold>{name}</Text>
+          <Text dimColor> {count} 件</Text>
         </Text>
-        {open.length === 0 && <Text dimColor>  none</Text>}
-        {open.map(item => (
-          <Box key={item.id} flexDirection="column">
-            <Text>
-              <Text color={item.isBlocking ? 'warning' : undefined}>{item.isBlocking ? '■' : '□'}</Text>
-              {item.id}
-              <Text dimColor> {LABEL[item.kind]}・{age(ledger, item)}</Text>
-            </Text>
-            <Text>  {item.text}</Text>
-          </Box>
-        ))}
+        <Text dimColor wrap="truncate">{'─'.repeat(PANE_COLUMNS)}</Text>
+      </Box>
+    )
 
-        <Text> </Text>
-        <Text>
-          <Text bold>Resolved</Text>
-          <Text dimColor> {ledger.items.length - open.length}</Text>
-        </Text>
-        {resolved.length === 0 && <Text dimColor>  none</Text>}
-        {resolved.map(item => (
-          <Box key={item.id} flexDirection="column">
-            <Text dimColor>
-              {item.id} {LABEL[item.kind]}・{item.resolvedBy === undefined ? '' : RESOLVER_LABEL[item.resolvedBy]}
-            </Text>
-            <Text dimColor>  {item.text}</Text>
-            {item.resolution !== undefined && <Text dimColor>  → {item.resolution}</Text>}
-          </Box>
-        ))}
+    // 印の後ろに本文を置き、折り返した行も本文の位置に揃える
+    const hanging = (mark: string, body: JSX.Element, color?: 'warning' | 'success') => (
+      <Box flexDirection="row">
+        <Box width={2} flexShrink={0}>
+          <Text color={color} dimColor={color === undefined}>{mark}</Text>
+        </Box>
+        <Box flexShrink={1}>{body}</Box>
+      </Box>
+    )
+
+    return (
+      <Box flexDirection="column" gap={1}>
+        <Box flexDirection="column" gap={1}>
+          {heading('未決', open.length)}
+          {open.length === 0 && <Text dimColor>なし</Text>}
+          {open.map(item => (
+            <Box key={item.id} flexDirection="column">
+              {hanging(
+                item.isBlocking ? '■' : '□',
+                <Text>
+                  <Text bold color={ID_COLOR}>{item.id}</Text>
+                  <Text dimColor>
+                    {'  '}
+                    {LABEL[item.kind]}・{age(ledger, item)}
+                  </Text>
+                  {item.isBlocking && <Text color="warning"> blocking</Text>}
+                </Text>,
+                item.isBlocking ? 'warning' : undefined,
+              )}
+              {hanging('', <Text>{item.text}</Text>)}
+            </Box>
+          ))}
+        </Box>
+
+        <Box flexDirection="column" gap={1}>
+          {heading('解決済み', allResolved.length)}
+          {resolved.length === 0 && <Text dimColor>なし</Text>}
+          {resolved.map(item => (
+            <Box key={item.id} flexDirection="column">
+              {hanging(
+                '✓',
+                <Text>
+                  <Text bold color={ID_COLOR}>{item.id}</Text>
+                  <Text dimColor>
+                    {'  '}
+                    {LABEL[item.kind]}
+                    {item.resolvedBy === undefined ? '' : `・${RESOLVER_LABEL[item.resolvedBy]}`}
+                  </Text>
+                </Text>,
+                'success',
+              )}
+              {hanging('', <Text dimColor>{item.text}</Text>)}
+              {item.resolution !== undefined && hanging('→', <Text>{item.resolution}</Text>)}
+            </Box>
+          ))}
+          {allResolved.length > resolved.length && (
+            <Text dimColor>ほか {allResolved.length - resolved.length} 件</Text>
+          )}
+        </Box>
       </Box>
     )
   })

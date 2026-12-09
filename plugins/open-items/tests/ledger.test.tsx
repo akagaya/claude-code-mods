@@ -147,10 +147,10 @@ test('resolve すると帯から消え、ペインの解決済みに移る', asy
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   const text = (await ui.find({ type: 'Box' }))?.text ?? ''
 
-  expect(text).toContain('Open 0')
-  expect(text).toContain('Resolved 1')
-  expect(text).toContain('ユーザー回答')
-  expect(text).toContain('→ ユーザーが /var/log を指定')
+  expect(text).toContain('未決 0 件')
+  expect(text).toContain('解決済み 1 件')
+  expect(text).toContain('Q1  仮定・ユーザー回答')
+  expect(text).toContain('ユーザーが /var/log を指定')
   await ui.unmount()
 })
 
@@ -211,6 +211,13 @@ test('/q で一覧とペイン、/q close で手動で閉じ、モデルにも�
   expect(closed.text).toContain('Q1 を閉じました。')
   expect(closed.context).toEqual(['ユーザーが未決事項 Q1 を手動で閉じました(もう不要)。'])
   expect(await bandText($, 'terminal')).toBe('engine')
+
+  // /q は解決済みも新しい順に出す
+  const relisted = await $.command.run({ ...RUN, command: 'q', args: '' })
+
+  expect(relisted.text).toContain('開いている項目はありません。')
+  expect(relisted.text).toContain('解決済み 1 件:')
+  expect(relisted.text).toContain('- Q1 [仮定] 出力先を /tmp と仮定 → もう不要(手動)')
 
   const added = await $.command.run({ ...RUN, command: 'q', args: 'add 命名規則を決める' })
 
