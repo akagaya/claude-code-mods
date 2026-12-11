@@ -277,11 +277,14 @@ const PHRASES_EN = [
 const prose = (text: string): string =>
   text.replace(/```[\s\S]*?(```|$)/g, ' ').replace(/`[^`\n]*`/g, ' ')
 
+// 依頼文の書き出し。この書き出しで始まったターンは、応答が表現に触れるのが当然なので判定しない
+const RECORD_HEAD = '直前の応答に、未決事項らしい表現'
+
 // 「記録する」で Claude に送る依頼文。
 // 警告には一致した表現しか残っていないため、内容の要約と種類の判断は文脈を持つ Claude に任せる
 export const recordRequest = (warning: Warning): string =>
   [
-    `直前の応答に、未決事項らしい表現「${warning.phrases.join('」「')}」がありましたが、台帳に記録されていません。`,
+    `${RECORD_HEAD}「${warning.phrases.join('」「')}」がありましたが、台帳に記録されていません。`,
     `その箇所に未回答の質問、確認しないまま置いた仮定、未検証の事実があれば、${TOOL_NAME} の add で記録してください。`,
     '該当するものが無ければ、記録せずにその旨だけ答えてください。',
   ].join('\n')
@@ -316,6 +319,7 @@ export const rules = (ledger: Ledger): string =>
     '- unverified: 事実を検証しないまま扱ったとき',
     '- unclassified: 上のどれにも当てはまらない未決事項',
     '- 本文に「確認が必要」「要確認」「未検証」などと書くときは、同じ応答の中で必ず add する',
+    '- 未決事項としてではなく、表現そのものに言及するとき(引用や説明)は、その表現をインラインコード(`確認が必要` のようにバッククォート)で囲む。囲んだ部分は記録漏れの検出から外れる',
     '- 回答や検証があるまで関連する作業を進めるべきでないものは blocking: true にする',
     '',
     '解決する(op: "resolve"):',
@@ -343,6 +347,8 @@ const USAGE = [
 export const register: Register = on => {
   // このターンに台帳へ add があったか。メインループのターンごとに戻す
   let isAddedThisTurn = false
+  // 「記録する」の依頼で始まったターン
+  let isRecordTurn = false
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
@@ -444,6 +450,7 @@ export const register: Register = on => {
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
       isAddedThisTurn = false
+      isRecordTurn = e.text.includes(RECORD_HEAD)
       await save($, ledger => ({ ...ledger, turn: ledger.turn + 1 }))
     }
 
@@ -454,7 +461,7 @@ export const register: Register = on => {
     const completed = await next(e)
 
     if (e.agentId === undefined && e.reason === 'answer') {
-      const phrases = isAddedThisTurn ? [] : detectPhrases(e.answer)
+      const phrases = isAddedThisTurn || isRecordTurn ? [] : detectPhrases(e.answer)
       const warning: Warning | null = phrases.length === 0 ? null : { phrases }
 
       await update($, warningAtom, () => warning)

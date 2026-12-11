@@ -71,11 +71,12 @@ const turn = async (
   $: Engine,
   answer: string,
   during?: () => Promise<unknown>,
+  prompt = '',
 ): Promise<void> => {
   turns += 1
   const turnId = `t${turns}`
 
-  await $.turn.start({ text: '', turnId })
+  await $.turn.start({ text: prompt, turnId })
   await during?.()
   await $.turn.complete({ answer, durationMs: 0, isAborted: false, turnId, reason: 'answer' })
 }
@@ -201,6 +202,30 @@ test('警告の「記録する」で警告を消し、記録の依頼を Claude 
   expect(await bandText($, 'desktop')).not.toContain('記録漏れの可能性')
 })
 
+test('「記録する」の依頼で始まったターンは、表現に触れても警告を出さない', async ($, on) => {
+  world(on)
+  const submitted: string[] = []
+  on('prompt.submit', (_$, e) => {
+    submitted.push(e.text)
+
+    return { text: e.text }
+  })
+  await $.session.start(START)
+
+  await turn($, '表示が変わらなければ教えてください。')
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  await ui.press({ key: 'record' })
+  await ui.unmount()
+
+  // エンジンが付ける前置きがあっても依頼と分かる
+  await turn($, '「教えてください」は回答済みの質問なので、記録しません。', undefined, `The open-items plugin sent a message:\n${submitted[0]}`)
+  expect(await bandText($, 'desktop')).not.toContain('記録漏れの可能性')
+
+  // 次の普通のターンでは、また判定する
+  await turn($, '残りは教えてください。')
+  expect(await bandText($, 'desktop')).toContain('記録漏れの可能性: 「教えてください」')
+})
+
 test('システムプロンプトの末尾に規則と開いている項目を足す', async ($, on) => {
   world(on)
   await $.session.start(START)
@@ -212,6 +237,7 @@ test('システムプロンプトの末尾に規則と開いている項目を�
   expect(last?.id).toBe('open-items:rules')
   expect(last?.scope).toBe('session')
   expect(last?.text).toContain('Q1 [未検証] API が冪等かは未確認')
+  expect(last?.text).toContain('インラインコード')
 
   // ツールが渡されないリクエストには足さない
   const without = await $.prompt.compose({ ...COMPOSE, tools: ['Bash'] })
@@ -282,6 +308,9 @@ test('純粋関数: 入力の検証と記録漏れの検出', () => {
   // コードの中の表現は数えない
   expect(detectPhrases('```\n// 要確認\n```\n`未検証` は無関係')).toEqual([])
   expect(detectPhrases('A〜Dのどれで進めますか? Let me know.')).toEqual(['どれで進め', 'let me know'])
+  // 「」の引用は数え、インラインコードの引用は数えない
+  expect(detectPhrases('「教えてください」に反応しました')).toEqual(['教えてください'])
+  expect(detectPhrases('`教えてください` に反応しました')).toEqual([])
 })
 
 test('/q の入力補完: サブコマンドと、close / reopen の後の ID', () => {
