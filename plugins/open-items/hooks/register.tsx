@@ -81,12 +81,12 @@ export const parseOp = (input: Record<string, unknown>): Op | string => {
       if (resolution === undefined) return 'resolve には resolution(どう決着したか)が必要です'
       if (by !== 'user' && by !== 'verified') return 'by は user か verified です'
 
-      return { op: 'resolve', id: id.toUpperCase(), resolution, by }
+      return { op: 'resolve', id: normalizeId(id), resolution, by }
     }
     case 'reopen': {
       const id = text('id')
 
-      return id === undefined ? 'reopen には id が必要です' : { op: 'reopen', id: id.toUpperCase() }
+      return id === undefined ? 'reopen には id が必要です' : { op: 'reopen', id: normalizeId(id) }
     }
     case 'list':
       return { op: 'list' }
@@ -113,8 +113,15 @@ export const withAdded = (
   return { ledger: { ...ledger, next: ledger.next + 1, items: [...ledger.items, item] }, item }
 }
 
+// ID の表記をそろえる: 大文字にし、数字だけなら Q を補う(3 → Q3)
+export const normalizeId = (id: string): string => {
+  const upper = id.trim().toUpperCase()
+
+  return /^\d+$/.test(upper) ? `Q${upper}` : upper
+}
+
 const find = (ledger: Ledger, id: string): Item | undefined =>
-  ledger.items.find(item => item.id === id.toUpperCase())
+  ledger.items.find(item => item.id === normalizeId(id))
 
 export const withResolved = (
   ledger: Ledger,
@@ -124,7 +131,7 @@ export const withResolved = (
 ): Ledger | string => {
   const item = find(ledger, id)
 
-  if (item === undefined) return `${id} は台帳にありません`
+  if (item === undefined) return `${normalizeId(id)} は台帳にありません`
   if (item.isResolved) return `${item.id} はすでに解決済みです`
 
   return {
@@ -138,7 +145,7 @@ export const withResolved = (
 export const withReopened = (ledger: Ledger, id: string): Ledger | string => {
   const item = find(ledger, id)
 
-  if (item === undefined) return `${id} は台帳にありません`
+  if (item === undefined) return `${normalizeId(id)} は台帳にありません`
   if (!item.isResolved) return `${item.id} は開いたままです`
 
   return {
@@ -220,11 +227,13 @@ export const suggest = (ledger: Ledger, before: string, token: string): Suggesti
 
   if (target === undefined) return []
 
-  const upper = token.toUpperCase()
+  // 数字だけの入力(3)も Q3 として探す。打った文字と候補が違うので、一致しても候補に出す
+  const wanted = normalizeId(token)
+  const typed = token.toUpperCase()
   const items = target.toLowerCase() === 'close' ? openItems(ledger) : resolvedItems(ledger)
 
   return items
-    .filter(item => item.id.startsWith(upper) && item.id !== upper)
+    .filter(item => item.id.startsWith(wanted) && item.id !== typed)
     .map(item => ({ text: item.id, description: item.text }))
 }
 
@@ -268,6 +277,24 @@ const PHRASES_EN = [
 const prose = (text: string): string =>
   text.replace(/```[\s\S]*?(```|$)/g, ' ').replace(/`[^`\n]*`/g, ' ')
 
+// 依頼文の書き出し。この書き出しで始まったターンは、応答が表現に触れるのが当然なので判定しない
+const RECORD_HEAD = '直前の応答に、未決事項らしい表現'
+
+// 「記録する」で Claude に送る依頼文。
+// 警告には一致した表現しか残っていないため、内容の要約と種類の判断は文脈を持つ Claude に任せる
+export const recordRequest = (warning: Warning): string =>
+  [
+    `${RECORD_HEAD}「${warning.phrases.join('」「')}」がありましたが、台帳に記録されていません。`,
+    `その箇所に未回答の質問、確認しないまま置いた仮定、未検証の事実があれば、${TOOL_NAME} の add で記録してください。`,
+    '該当するものが無ければ、記録せずにその旨だけ答えてください。',
+  ].join('\n')
+
+// 警告を消し、記録を Claude に依頼する。押した操作をユーザーの行為として扱う(consent)
+const askToRecord = async ($: Engine, warning: Warning): Promise<void> => {
+  await update($, warningAtom, () => null)
+  await $.prompt.submit({ text: recordRequest(warning), consent: '記録漏れの警告で「記録する」を押した' })
+}
+
 export const detectPhrases = (answer: string): string[] => {
   const body = prose(answer)
   const lower = body.toLowerCase()
@@ -292,6 +319,7 @@ export const rules = (ledger: Ledger): string =>
     '- unverified: 事実を検証しないまま扱ったとき',
     '- unclassified: 上のどれにも当てはまらない未決事項',
     '- 本文に「確認が必要」「要確認」「未検証」などと書くときは、同じ応答の中で必ず add する',
+    '- 未決事項としてではなく、表現そのものに言及するとき(引用や説明)は、その表現をインラインコード(`確認が必要` のようにバッククォート)で囲む。囲んだ部分は記録漏れの検出から外れる',
     '- 回答や検証があるまで関連する作業を進めるべきでないものは blocking: true にする',
     '',
     '解決する(op: "resolve"):',
@@ -319,6 +347,8 @@ const USAGE = [
 export const register: Register = on => {
   // このターンに台帳へ add があったか。メインループのターンごとに戻す
   let isAddedThisTurn = false
+  // 「記録する」の依頼で始まったターン
+  let isRecordTurn = false
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
@@ -420,6 +450,7 @@ export const register: Register = on => {
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
       isAddedThisTurn = false
+      isRecordTurn = e.text.includes(RECORD_HEAD)
       await save($, ledger => ({ ...ledger, turn: ledger.turn + 1 }))
     }
 
@@ -430,7 +461,7 @@ export const register: Register = on => {
     const completed = await next(e)
 
     if (e.agentId === undefined && e.reason === 'answer') {
-      const phrases = isAddedThisTurn ? [] : detectPhrases(e.answer)
+      const phrases = isAddedThisTurn || isRecordTurn ? [] : detectPhrases(e.answer)
       const warning: Warning | null = phrases.length === 0 ? null : { phrases }
 
       await update($, warningAtom, () => warning)
@@ -483,7 +514,7 @@ export const register: Register = on => {
       if (typeof resolved === 'string') return { text: resolved }
 
       const saved = await save($, () => resolved)
-      const shown = id.toUpperCase()
+      const shown = normalizeId(id)
 
       return {
         text: `${shown} を閉じました。\n${openSummary(saved)}`,
@@ -498,7 +529,7 @@ export const register: Register = on => {
       if (typeof reopened === 'string') return { text: reopened }
 
       const saved = await save($, () => reopened)
-      const shown = id.toUpperCase()
+      const shown = normalizeId(id)
 
       return {
         text: `${shown} を開き直しました。\n${openSummary(saved)}`,
@@ -554,6 +585,7 @@ export const register: Register = on => {
             <Text color="warning" wrap="truncate">
               記録漏れの可能性: 「{warning.phrases.join('」「')}」{' '}
             </Text>
+            <Button key="record" label="記録する" onPress={() => askToRecord($, warning)} />
             <Button key="dismiss" label="閉じる" onPress={() => update($, warningAtom, () => null)} />
           </Box>
         )}

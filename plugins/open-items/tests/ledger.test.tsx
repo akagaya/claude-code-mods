@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On, PromptAutocompleteInput, PromptAutocompleteResult } from 'claude-code'
 
-import { detectPhrases, EMPTY, parseOp, suggest, withAdded, withResolved } from '../hooks/register'
+import { detectPhrases, EMPTY, normalizeId, parseOp, suggest, withAdded, withResolved } from '../hooks/register'
 
 const TOOL = 'mcp__open-items__ledger'
 const START = { cwd: '/work', surface: 'terminal', isInteractive: true } as const
@@ -71,11 +71,12 @@ const turn = async (
   $: Engine,
   answer: string,
   during?: () => Promise<unknown>,
+  prompt = '',
 ): Promise<void> => {
   turns += 1
   const turnId = `t${turns}`
 
-  await $.turn.start({ text: '', turnId })
+  await $.turn.start({ text: prompt, turnId })
   await during?.()
   await $.turn.complete({ answer, durationMs: 0, isAborted: false, turnId, reason: 'answer' })
 }
@@ -179,6 +180,52 @@ test('「確認が必要」と書いて add しなかったターンは警告を
   expect(await bandText($, 'mobile')).not.toContain('記録漏れの可能性')
 })
 
+test('警告の「記録する」で警告を消し、記録の依頼を Claude に送る', async ($, on) => {
+  world(on)
+  const submitted: string[] = []
+  on('prompt.submit', (_$, e) => {
+    submitted.push(e.text)
+
+    return { text: e.text }
+  })
+  await $.session.start(START)
+
+  await turn($, '出力先は確認が必要ですが、推測で /tmp にします。')
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  await ui.press({ key: 'record' })
+  await ui.unmount()
+
+  expect(submitted).toHaveLength(1)
+  expect(submitted[0]).toContain('「確認が必要」「推測で」')
+  expect(submitted[0]).toContain(`${TOOL} の add で記録してください`)
+  expect(await bandText($, 'desktop')).not.toContain('記録漏れの可能性')
+})
+
+test('「記録する」の依頼で始まったターンは、表現に触れても警告を出さない', async ($, on) => {
+  world(on)
+  const submitted: string[] = []
+  on('prompt.submit', (_$, e) => {
+    submitted.push(e.text)
+
+    return { text: e.text }
+  })
+  await $.session.start(START)
+
+  await turn($, '表示が変わらなければ教えてください。')
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  await ui.press({ key: 'record' })
+  await ui.unmount()
+
+  // エンジンが付ける前置きがあっても依頼と分かる
+  await turn($, '「教えてください」は回答済みの質問なので、記録しません。', undefined, `The open-items plugin sent a message:\n${submitted[0]}`)
+  expect(await bandText($, 'desktop')).not.toContain('記録漏れの可能性')
+
+  // 次の普通のターンでは、また判定する
+  await turn($, '残りは教えてください。')
+  expect(await bandText($, 'desktop')).toContain('記録漏れの可能性: 「教えてください」')
+})
+
 test('システムプロンプトの末尾に規則と開いている項目を足す', async ($, on) => {
   world(on)
   await $.session.start(START)
@@ -190,6 +237,7 @@ test('システムプロンプトの末尾に規則と開いている項目を�
   expect(last?.id).toBe('open-items:rules')
   expect(last?.scope).toBe('session')
   expect(last?.text).toContain('Q1 [未検証] API が冪等かは未確認')
+  expect(last?.text).toContain('インラインコード')
 
   // ツールが渡されないリクエストには足さない
   const without = await $.prompt.compose({ ...COMPOSE, tools: ['Bash'] })
@@ -223,6 +271,19 @@ test('/q で一覧とペイン、/q close で手動で閉じ、モデルにも�
   const added = await $.command.run({ ...RUN, command: 'q', args: 'add 命名規則を決める' })
 
   expect(added.text).toContain('Q2 [分類不可] 命名規則を決める')
+
+  // ID は数字だけでもよい
+  const byNumber = await $.command.run({ ...RUN, command: 'q', args: 'close 2 決めた' })
+
+  expect(byNumber.text).toContain('Q2 を閉じました。')
+
+  const reopened = await $.command.run({ ...RUN, command: 'q', args: 'reopen 2' })
+
+  expect(reopened.text).toContain('Q2 を開き直しました。')
+
+  const missing = await $.command.run({ ...RUN, command: 'q', args: 'close 9' })
+
+  expect(missing.text).toBe('Q9 は台帳にありません')
 })
 
 test('純粋関数: 入力の検証と記録漏れの検出', () => {
@@ -239,10 +300,17 @@ test('純粋関数: 入力の検証と記録漏れの検出', () => {
 
   expect(typeof withResolved(ledger, 'Q1', 'done', 'user')).toBe('object')
   expect(typeof withResolved(ledger, 'Q2', 'done', 'user')).toBe('string')
+  expect(typeof withResolved(ledger, '1', 'done', 'user')).toBe('object')
+  expect(normalizeId(' 3 ')).toBe('Q3')
+  expect(normalizeId('q12')).toBe('Q12')
+  expect(parseOp({ op: 'reopen', id: '4' })).toEqual({ op: 'reopen', id: 'Q4' })
 
   // コードの中の表現は数えない
   expect(detectPhrases('```\n// 要確認\n```\n`未検証` は無関係')).toEqual([])
   expect(detectPhrases('A〜Dのどれで進めますか? Let me know.')).toEqual(['どれで進め', 'let me know'])
+  // 「」の引用は数え、インラインコードの引用は数えない
+  expect(detectPhrases('「教えてください」に反応しました')).toEqual(['教えてください'])
+  expect(detectPhrases('`教えてください` に反応しました')).toEqual([])
 })
 
 test('/q の入力補完: サブコマンドと、close / reopen の後の ID', () => {
@@ -256,6 +324,9 @@ test('/q の入力補完: サブコマンドと、close / reopen の後の ID', 
   // close には開いている項目、reopen には解決済みの項目
   expect(suggest(ledger, '/q close ', 'q')).toEqual([{ text: 'Q2', description: '二つ目' }])
   expect(suggest(ledger, '/q reopen ', 'Q')).toEqual([{ text: 'Q1', description: '一つ目' }])
+  // 数字だけでも ID の候補に出す
+  expect(suggest(ledger, '/q close ', '2')).toEqual([{ text: 'Q2', description: '二つ目' }])
+  expect(suggest(ledger, '/q close ', '1')).toEqual([])
   // /q 以外や、3 語目以降には出さない
   expect(suggest(ledger, '/qq ', 'a')).toEqual([])
   expect(suggest(ledger, '/q add ', 'a')).toEqual([])
