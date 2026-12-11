@@ -268,6 +268,21 @@ const PHRASES_EN = [
 const prose = (text: string): string =>
   text.replace(/```[\s\S]*?(```|$)/g, ' ').replace(/`[^`\n]*`/g, ' ')
 
+// 「記録する」で Claude に送る依頼文。
+// 警告には一致した表現しか残っていないため、内容の要約と種類の判断は文脈を持つ Claude に任せる
+export const recordRequest = (warning: Warning): string =>
+  [
+    `直前の応答に、未決事項らしい表現「${warning.phrases.join('」「')}」がありましたが、台帳に記録されていません。`,
+    `その箇所に未回答の質問、確認しないまま置いた仮定、未検証の事実があれば、${TOOL_NAME} の add で記録してください。`,
+    '該当するものが無ければ、記録せずにその旨だけ答えてください。',
+  ].join('\n')
+
+// 警告を消し、記録を Claude に依頼する。押した操作をユーザーの行為として扱う(consent)
+const askToRecord = async ($: Engine, warning: Warning): Promise<void> => {
+  await update($, warningAtom, () => null)
+  await $.prompt.submit({ text: recordRequest(warning), consent: '記録漏れの警告で「記録する」を押した' })
+}
+
 export const detectPhrases = (answer: string): string[] => {
   const body = prose(answer)
   const lower = body.toLowerCase()
@@ -554,6 +569,7 @@ export const register: Register = on => {
             <Text color="warning" wrap="truncate">
               記録漏れの可能性: 「{warning.phrases.join('」「')}」{' '}
             </Text>
+            <Button key="record" label="記録する" onPress={() => askToRecord($, warning)} />
             <Button key="dismiss" label="閉じる" onPress={() => update($, warningAtom, () => null)} />
           </Box>
         )}

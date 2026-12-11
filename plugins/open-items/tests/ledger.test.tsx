@@ -179,6 +179,28 @@ test('「確認が必要」と書いて add しなかったターンは警告を
   expect(await bandText($, 'mobile')).not.toContain('記録漏れの可能性')
 })
 
+test('警告の「記録する」で警告を消し、記録の依頼を Claude に送る', async ($, on) => {
+  world(on)
+  const submitted: string[] = []
+  on('prompt.submit', (_$, e) => {
+    submitted.push(e.text)
+
+    return { text: e.text }
+  })
+  await $.session.start(START)
+
+  await turn($, '出力先は確認が必要ですが、推測で /tmp にします。')
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  await ui.press({ key: 'record' })
+  await ui.unmount()
+
+  expect(submitted).toHaveLength(1)
+  expect(submitted[0]).toContain('「確認が必要」「推測で」')
+  expect(submitted[0]).toContain(`${TOOL} の add で記録してください`)
+  expect(await bandText($, 'desktop')).not.toContain('記録漏れの可能性')
+})
+
 test('システムプロンプトの末尾に規則と開いている項目を足す', async ($, on) => {
   world(on)
   await $.session.start(START)
