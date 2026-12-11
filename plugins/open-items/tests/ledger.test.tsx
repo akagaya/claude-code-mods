@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On, PromptAutocompleteInput, PromptAutocompleteResult } from 'claude-code'
 
-import { detectPhrases, EMPTY, parseOp, suggest, withAdded, withResolved } from '../hooks/register'
+import { detectPhrases, EMPTY, normalizeId, parseOp, suggest, withAdded, withResolved } from '../hooks/register'
 
 const TOOL = 'mcp__open-items__ledger'
 const START = { cwd: '/work', surface: 'terminal', isInteractive: true } as const
@@ -245,6 +245,19 @@ test('/q で一覧とペイン、/q close で手動で閉じ、モデルにも�
   const added = await $.command.run({ ...RUN, command: 'q', args: 'add 命名規則を決める' })
 
   expect(added.text).toContain('Q2 [分類不可] 命名規則を決める')
+
+  // ID は数字だけでもよい
+  const byNumber = await $.command.run({ ...RUN, command: 'q', args: 'close 2 決めた' })
+
+  expect(byNumber.text).toContain('Q2 を閉じました。')
+
+  const reopened = await $.command.run({ ...RUN, command: 'q', args: 'reopen 2' })
+
+  expect(reopened.text).toContain('Q2 を開き直しました。')
+
+  const missing = await $.command.run({ ...RUN, command: 'q', args: 'close 9' })
+
+  expect(missing.text).toBe('Q9 は台帳にありません')
 })
 
 test('純粋関数: 入力の検証と記録漏れの検出', () => {
@@ -261,6 +274,10 @@ test('純粋関数: 入力の検証と記録漏れの検出', () => {
 
   expect(typeof withResolved(ledger, 'Q1', 'done', 'user')).toBe('object')
   expect(typeof withResolved(ledger, 'Q2', 'done', 'user')).toBe('string')
+  expect(typeof withResolved(ledger, '1', 'done', 'user')).toBe('object')
+  expect(normalizeId(' 3 ')).toBe('Q3')
+  expect(normalizeId('q12')).toBe('Q12')
+  expect(parseOp({ op: 'reopen', id: '4' })).toEqual({ op: 'reopen', id: 'Q4' })
 
   // コードの中の表現は数えない
   expect(detectPhrases('```\n// 要確認\n```\n`未検証` は無関係')).toEqual([])
@@ -278,6 +295,9 @@ test('/q の入力補完: サブコマンドと、close / reopen の後の ID', 
   // close には開いている項目、reopen には解決済みの項目
   expect(suggest(ledger, '/q close ', 'q')).toEqual([{ text: 'Q2', description: '二つ目' }])
   expect(suggest(ledger, '/q reopen ', 'Q')).toEqual([{ text: 'Q1', description: '一つ目' }])
+  // 数字だけでも ID の候補に出す
+  expect(suggest(ledger, '/q close ', '2')).toEqual([{ text: 'Q2', description: '二つ目' }])
+  expect(suggest(ledger, '/q close ', '1')).toEqual([])
   // /q 以外や、3 語目以降には出さない
   expect(suggest(ledger, '/qq ', 'a')).toEqual([])
   expect(suggest(ledger, '/q add ', 'a')).toEqual([])

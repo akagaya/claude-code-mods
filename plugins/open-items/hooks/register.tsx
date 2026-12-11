@@ -81,12 +81,12 @@ export const parseOp = (input: Record<string, unknown>): Op | string => {
       if (resolution === undefined) return 'resolve には resolution(どう決着したか)が必要です'
       if (by !== 'user' && by !== 'verified') return 'by は user か verified です'
 
-      return { op: 'resolve', id: id.toUpperCase(), resolution, by }
+      return { op: 'resolve', id: normalizeId(id), resolution, by }
     }
     case 'reopen': {
       const id = text('id')
 
-      return id === undefined ? 'reopen には id が必要です' : { op: 'reopen', id: id.toUpperCase() }
+      return id === undefined ? 'reopen には id が必要です' : { op: 'reopen', id: normalizeId(id) }
     }
     case 'list':
       return { op: 'list' }
@@ -113,8 +113,15 @@ export const withAdded = (
   return { ledger: { ...ledger, next: ledger.next + 1, items: [...ledger.items, item] }, item }
 }
 
+// ID の表記をそろえる: 大文字にし、数字だけなら Q を補う(3 → Q3)
+export const normalizeId = (id: string): string => {
+  const upper = id.trim().toUpperCase()
+
+  return /^\d+$/.test(upper) ? `Q${upper}` : upper
+}
+
 const find = (ledger: Ledger, id: string): Item | undefined =>
-  ledger.items.find(item => item.id === id.toUpperCase())
+  ledger.items.find(item => item.id === normalizeId(id))
 
 export const withResolved = (
   ledger: Ledger,
@@ -124,7 +131,7 @@ export const withResolved = (
 ): Ledger | string => {
   const item = find(ledger, id)
 
-  if (item === undefined) return `${id} は台帳にありません`
+  if (item === undefined) return `${normalizeId(id)} は台帳にありません`
   if (item.isResolved) return `${item.id} はすでに解決済みです`
 
   return {
@@ -138,7 +145,7 @@ export const withResolved = (
 export const withReopened = (ledger: Ledger, id: string): Ledger | string => {
   const item = find(ledger, id)
 
-  if (item === undefined) return `${id} は台帳にありません`
+  if (item === undefined) return `${normalizeId(id)} は台帳にありません`
   if (!item.isResolved) return `${item.id} は開いたままです`
 
   return {
@@ -220,11 +227,13 @@ export const suggest = (ledger: Ledger, before: string, token: string): Suggesti
 
   if (target === undefined) return []
 
-  const upper = token.toUpperCase()
+  // 数字だけの入力(3)も Q3 として探す。打った文字と候補が違うので、一致しても候補に出す
+  const wanted = normalizeId(token)
+  const typed = token.toUpperCase()
   const items = target.toLowerCase() === 'close' ? openItems(ledger) : resolvedItems(ledger)
 
   return items
-    .filter(item => item.id.startsWith(upper) && item.id !== upper)
+    .filter(item => item.id.startsWith(wanted) && item.id !== typed)
     .map(item => ({ text: item.id, description: item.text }))
 }
 
@@ -498,7 +507,7 @@ export const register: Register = on => {
       if (typeof resolved === 'string') return { text: resolved }
 
       const saved = await save($, () => resolved)
-      const shown = id.toUpperCase()
+      const shown = normalizeId(id)
 
       return {
         text: `${shown} を閉じました。\n${openSummary(saved)}`,
@@ -513,7 +522,7 @@ export const register: Register = on => {
       if (typeof reopened === 'string') return { text: reopened }
 
       const saved = await save($, () => reopened)
-      const shown = id.toUpperCase()
+      const shown = normalizeId(id)
 
       return {
         text: `${shown} を開き直しました。\n${openSummary(saved)}`,
