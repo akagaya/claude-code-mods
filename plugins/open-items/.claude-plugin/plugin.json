@@ -2,5 +2,6 @@
   "name": "open-items",
   "version": "0.4.0",
   "description": "Keeps a ledger of open questions, assumptions and unverified facts that Claude records, and shows the open ones above the prompt",
+  "license": "MIT",
   "types": "./types/index.d.ts"
 }

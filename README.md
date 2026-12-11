@@ -37,3 +37,7 @@ Claude Code で次を実行します。
 claude plugin validate .
 claude plugin test .
 ```
+
+## ライセンス
+
+[MIT](LICENSE)
