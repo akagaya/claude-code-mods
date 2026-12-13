@@ -245,11 +245,19 @@ test('システムプロンプトの末尾に規則と開いている項目を�
   expect(without.sections.map(section => section.id)).toEqual(['intro'])
 })
 
+test('セッション開始時にペインを開く', async ($, on) => {
+  const state = world(on)
+  await $.session.start(START)
+
+  expect(state.opened).toEqual(['open-items'])
+})
+
 test('/q で一覧とペイン、/q close で手動で閉じ、モデルにも伝える', async ($, on) => {
   const state = world(on)
   await $.session.start(START)
   await $.tool.call({ tool: TOOL, op: 'add', kind: 'assumption', text: '出力先を /tmp と仮定' })
 
+  state.opened.length = 0
   const listed = await $.command.run({ ...RUN, command: 'q', args: '' })
 
   expect(state.opened).toEqual(['open-items'])

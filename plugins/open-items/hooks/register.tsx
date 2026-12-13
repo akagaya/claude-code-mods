@@ -395,6 +395,8 @@ export const register: Register = on => {
       description: 'Show or edit the open items ledger (/q, /q add, /q close, /q reopen)',
       argumentHint: '[add <内容> | close <ID> [理由] | reopen <ID>]',
     })
+    // ペインはセッション開始時から開いておく。閉じた後は /q で開き直す
+    void openPane($)
 
     return started
   })
