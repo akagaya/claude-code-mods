@@ -45,6 +45,7 @@ const world = (on: On): { opened: string[] } => {
   const state = { opened: [] as string[] }
 
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  on('session.end', () => ({ sessionId: 'test' }))
   on('tool.register', (_$, e) => ({ value: { tool: `mcp__open-items__${e.name}` } }))
   on('command.register', (_$, e) => ({ value: { command: e.name } }))
   on('ui.open', (_$, e) => {
@@ -245,11 +246,33 @@ test('システムプロンプトの末尾に規則と開いている項目を�
   expect(without.sections.map(section => section.id)).toEqual(['intro'])
 })
 
+test('最初の add でペインを開き、2 件目以降では開かない。/clear の後は再び最初の add で開く', async ($, on) => {
+  const state = world(on)
+  await $.session.start(START)
+
+  expect(state.opened).toEqual([])
+
+  await $.tool.call({ tool: TOOL, op: 'add', kind: 'question', text: 'A〜Dのどれで進めるか' })
+
+  expect(state.opened).toEqual(['open-items'])
+
+  await $.tool.call({ tool: TOOL, op: 'add', kind: 'assumption', text: '出力先を /tmp と仮定' })
+  await $.command.run({ ...RUN, command: 'q', args: 'add 手動の項目' })
+
+  expect(state.opened).toEqual(['open-items'])
+
+  await $.session.end({ reason: 'clear' })
+  await $.command.run({ ...RUN, command: 'q', args: 'add 手動の項目' })
+
+  expect(state.opened).toEqual(['open-items', 'open-items'])
+})
+
 test('/q で一覧とペイン、/q close で手動で閉じ、モデルにも伝える', async ($, on) => {
   const state = world(on)
   await $.session.start(START)
   await $.tool.call({ tool: TOOL, op: 'add', kind: 'assumption', text: '出力先を /tmp と仮定' })
 
+  state.opened.length = 0
   const listed = await $.command.run({ ...RUN, command: 'q', args: '' })
 
   expect(state.opened).toEqual(['open-items'])

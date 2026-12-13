@@ -349,6 +349,8 @@ export const register: Register = on => {
   let isAddedThisTurn = false
   // 「記録する」の依頼で始まったターン
   let isRecordTurn = false
+  // このセッションで add があったか。最初の add でペインを開き、以降は開かない(閉じた後は /q で開き直す)
+  let isAddedThisSession = false
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
@@ -395,7 +397,6 @@ export const register: Register = on => {
       description: 'Show or edit the open items ledger (/q, /q add, /q close, /q reopen)',
       argumentHint: '[add <内容> | close <ID> [理由] | reopen <ID>]',
     })
-
     return started
   })
 
@@ -412,6 +413,11 @@ export const register: Register = on => {
       const added = withAdded(ledger, op.kind, op.text, op.isBlocking)
       ledger = await save($, () => added.ledger)
       head = `${added.item.id} を記録しました。`
+
+      if (!isAddedThisSession) {
+        isAddedThisSession = true
+        void openPane($)
+      }
 
       if (e.agentId === undefined) isAddedThisTurn = true
     } else if (op.op === 'resolve') {
@@ -476,6 +482,7 @@ export const register: Register = on => {
 
   on('session.end', async ($, e, next) => {
     if (e.reason === 'clear') {
+      isAddedThisSession = false
       await save($, () => EMPTY)
       await update($, warningAtom, () => null)
     }
@@ -499,6 +506,11 @@ export const register: Register = on => {
 
       const added = withAdded(ledger, 'unclassified', tail, false)
       const saved = await save($, () => added.ledger)
+
+      if (!isAddedThisSession) {
+        isAddedThisSession = true
+        void openPane($)
+      }
 
       return {
         text: `${added.item.id} を記録しました。\n${openSummary(saved)}`,
