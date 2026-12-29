@@ -1,0 +1,6 @@
+{
+  "name": "backlog",
+  "version": "0.1.0",
+  "description": "Keeps a list of findings, ideas and proposals from the conversation, grouped by heading, in a side pane",
+  "types": "./types/index.d.ts"
+}

@@ -26,6 +26,11 @@
       "name": "open-items",
       "source": "./plugins/open-items",
       "description": "Keeps a ledger of open questions, assumptions and unverified facts that Claude records, and shows the open ones above the prompt"
+    },
+    {
+      "name": "backlog",
+      "source": "./plugins/backlog",
+      "description": "Keeps a list of findings, ideas and proposals from the conversation, grouped by heading, in a side pane"
     }
   ]
 }
