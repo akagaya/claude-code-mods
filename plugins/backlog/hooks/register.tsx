@@ -58,6 +58,7 @@ export type Change = Partial<Omit<Entry, 'id'>>
 export type Op =
   | { op: 'add'; items: Draft[] }
   | { op: 'update'; ids: string[]; change: Change }
+  | { op: 'delete'; ids: string[] }
   | { op: 'list' }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -98,6 +99,11 @@ export const normalizeId = (id: string): string => {
   return /^\d+$/.test(upper) ? `B${upper}` : upper
 }
 
+const idsOf = (from: Record<string, unknown>): string[] =>
+  Array.isArray(from.ids)
+    ? from.ids.filter((id): id is string => typeof id === 'string' && id.trim() !== '').map(normalizeId)
+    : []
+
 // ツールの入力を検証して操作に直す。誤りは文字列で返す
 export const parseOp = (input: Record<string, unknown>): Op | string => {
   switch (input.op) {
@@ -118,9 +124,7 @@ export const parseOp = (input: Record<string, unknown>): Op | string => {
       return { op: 'add', items }
     }
     case 'update': {
-      const ids = Array.isArray(input.ids)
-        ? input.ids.filter((id): id is string => typeof id === 'string' && id.trim() !== '')
-        : []
+      const ids = idsOf(input)
 
       if (ids.length === 0) return 'update には ids(1 件以上の配列)が必要です'
       if (input.status !== undefined && !STATUSES.includes(input.status as Status)) {
@@ -144,12 +148,17 @@ export const parseOp = (input: Record<string, unknown>): Op | string => {
 
       if (Object.keys(change).length === 0) return 'update には変更する欄が必要です'
 
-      return { op: 'update', ids: ids.map(normalizeId), change }
+      return { op: 'update', ids, change }
+    }
+    case 'delete': {
+      const ids = idsOf(input)
+
+      return ids.length === 0 ? 'delete には ids(1 件以上の配列)が必要です' : { op: 'delete', ids }
     }
     case 'list':
       return { op: 'list' }
     default:
-      return 'op は add / update / list のいずれかです'
+      return 'op は add / update / delete / list のいずれかです'
   }
 }
 
@@ -164,11 +173,27 @@ export const withAdded = (backlog: Backlog, items: readonly Draft[]): { backlog:
   }
 }
 
-// 1 件でも見つからなければ、どれも変えずにエラーを返す
-export const withUpdated = (backlog: Backlog, ids: readonly string[], change: Change): Backlog | string => {
+const missingOf = (backlog: Backlog, ids: readonly string[]): string | undefined => {
   const missing = ids.filter(id => !backlog.entries.some(entry => entry.id === id))
 
-  if (missing.length > 0) return `${missing.join(', ')} はリストにありません`
+  return missing.length === 0 ? undefined : `${missing.join(', ')} はリストにありません`
+}
+
+// 消した項目の ID は使い回さない。1 件でも見つからなければ、どれも消さずにエラーを返す
+export const withDeleted = (
+  backlog: Backlog,
+  ids: readonly string[],
+): { backlog: Backlog; deleted: Entry[] } | string =>
+  missingOf(backlog, ids) ?? {
+    backlog: { ...backlog, entries: backlog.entries.filter(entry => !ids.includes(entry.id)) },
+    deleted: backlog.entries.filter(entry => ids.includes(entry.id)),
+  }
+
+// 1 件でも見つからなければ、どれも変えずにエラーを返す
+export const withUpdated = (backlog: Backlog, ids: readonly string[], change: Change): Backlog | string => {
+  const missing = missingOf(backlog, ids)
+
+  if (missing !== undefined) return missing
 
   return {
     ...backlog,
@@ -255,14 +280,17 @@ const MOVES: Record<string, Status> = {
 }
 
 const USAGE = [
-  '/b                       一覧を表示し、ペインを開く',
-  '/b add <内容>            項目を追加する',
-  '/b edit <ID> <内容>      本文を書き換える',
-  '/b adopt <ID,...>        採用にする',
-  '/b start <ID,...>        対応中にする',
-  '/b done <ID,...> [メモ]  完了にする',
-  '/b skip <ID,...> [理由]  見送りにする',
-  '/b reopen <ID,...>       未着手に戻す',
+  '/b                                一覧を表示し、ペインを開く',
+  '/b add [#見出し] <内容>           項目を追加する',
+  '/b edit <ID> <内容>               本文を書き換える',
+  '/b group <ID,...> <見出し>        見出しを変える',
+  '/b priority <ID,...> <高|中|低|なし>  重要度を変える',
+  '/b adopt <ID,...>                 採用にする',
+  '/b start <ID,...>                 対応中にする',
+  '/b done <ID,...> [メモ]           完了にする',
+  '/b skip <ID,...> [理由]           見送りにする',
+  '/b reopen <ID,...>                未着手に戻す',
+  '/b delete <ID,...>                リストから消す',
 ].join('\n')
 
 // 1 語目の ID(B3,B5 や 3,5 のように半角カンマ区切り、空白なし)と、残りの文に分ける
@@ -271,16 +299,31 @@ export const splitIds = ([first = '', ...rest]: readonly string[]): { ids: strin
   rest: rest.join(' '),
 })
 
+// /b priority に書ける重要度。「なし」は指定を外す
+const PRIORITY_WORDS: readonly { word: string; priority: Priority | undefined }[] = [
+  ...PRIORITIES.map(priority => ({ word: PRIORITY_LABEL[priority], priority })),
+  { word: 'なし', priority: undefined },
+]
+
+// 1 語目が #見出し なら、見出しと内容に分ける。#12 のような番号は内容として扱う
+export const splitGroup = ([first = '', ...rest]: readonly string[]): { group: string; text: string } =>
+  /^#(?!\d+$)./.test(first)
+    ? { group: first.slice(1), text: rest.join(' ') }
+    : { group: DEFAULT_GROUP, text: [first, ...rest].join(' ') }
+
 export type Suggestion = { text: string; label?: string; description?: string }
 
 const SUBCOMMANDS: readonly Suggestion[] = [
   { text: 'add', description: '項目を追加する' },
   { text: 'edit', description: '本文を書き換える' },
+  { text: 'group', description: '見出しを変える' },
+  { text: 'priority', description: '重要度を変える' },
   { text: 'adopt', description: '採用にする' },
   { text: 'start', description: '対応中にする' },
   { text: 'done', description: '完了にする' },
   { text: 'skip', description: '見送りにする' },
   { text: 'reopen', description: '未着手に戻す' },
+  { text: 'delete', description: 'リストから消す' },
 ]
 
 // before はプロンプトのうちトークンより前の部分。/b 以外の入力には何も返さない
@@ -291,6 +334,16 @@ export const suggest = (backlog: Backlog, before: string, token: string): Sugges
     return SUBCOMMANDS.filter(sub => sub.text.startsWith(lower) && sub.text !== lower)
   }
 
+  // ID の次の語: group には既存の見出し、priority には重要度を出す
+  const value = before.match(new RegExp(`^\\s*/${COMMAND}\\s+(group|priority)\\s+\\S+\\s+$`, 'i'))?.[1]?.toLowerCase()
+
+  if (value !== undefined) {
+    const words =
+      value === 'group' ? [...new Set(backlog.entries.map(entry => entry.group))] : PRIORITY_WORDS.map(({ word }) => word)
+
+    return words.filter(word => word.startsWith(token) && word !== token).map(text => ({ text }))
+  }
+
   const match = before.match(new RegExp(`^\\s*/${COMMAND}\\s+(\\w+)\\s+$`))
   const sub = match?.[1]?.toLowerCase() ?? ''
   // 「B3,b」のように、打ちかけのトークンにも確定した ID が入る
@@ -299,14 +352,19 @@ export const suggest = (backlog: Backlog, before: string, token: string): Sugges
   const status = Object.hasOwn(MOVES, sub) ? MOVES[sub] : undefined
 
   // edit は 1 件だけを取る
-  if (sub === 'edit' ? given.length > 0 : status === undefined) return []
+  if (sub === 'edit' ? given.length > 0 : status === undefined && !['group', 'priority', 'delete'].includes(sub)) return []
 
   // 数字だけの入力(3)も B3 として探す。打った文字と候補が違うので、一致しても候補に出す
   const last = token.slice(typed.length)
   const wanted = normalizeId(last)
 
   return backlog.entries
-    .filter(entry => (sub === 'reopen' ? entry.status !== 'todo' : !isClosed(entry) && entry.status !== status))
+    .filter(entry => {
+      if (sub === 'delete') return true
+      if (sub === 'reopen') return entry.status !== 'todo'
+
+      return !isClosed(entry) && entry.status !== status
+    })
     .filter(entry => entry.id.startsWith(wanted) && entry.id !== last.toUpperCase() && !given.includes(entry.id))
     .map(entry => ({ text: [...given, entry.id].join(','), description: entry.text }))
 }
@@ -335,6 +393,8 @@ export const rules = (backlog: Backlog): string =>
     '- adopted(採用)と skipped(見送り)は、ユーザーが決めたときだけ付ける。見送りには note に理由を書く',
     '- 案の内容が変わったら text や detail を書き換える',
     '',
+    '消す(op: "delete")のは、ユーザーが頼んだときか、自分が誤って重複登録したときだけ。やらないと決めた項目は消さずに skipped にする。',
+    '',
     '未回答の質問や未検証の仮定は項目ではないので、ここには入れない。それらを扱う別の台帳があれば、そちらに記録する。項目を採用するかどうかは status で表し、別の台帳に重ねて記録しない。',
     '',
     `この指示が組み立てられた時点の件数: ${counts(backlog)} 内容と最新の状態は op: "list" で確かめる。`,
@@ -360,12 +420,13 @@ export const register: Register = on => {
         '洗い出した指摘や、壁打ちで出た案を残す項目リスト。',
         'op: "add" は items の全件を登録し、ID(B1, B2 ...)を返す。',
         'op: "update" は ids の項目の状態や内容を変える。指定した欄だけが変わる。',
+        'op: "delete" は ids の項目をリストから消す。',
         'op: "list" は全項目を返す。',
       ].join('\n'),
       inputSchema: {
         type: 'object',
         properties: {
-          op: { type: 'string', enum: ['add', 'update', 'list'] },
+          op: { type: 'string', enum: ['add', 'update', 'delete', 'list'] },
           items: {
             type: 'array',
             description: 'add のとき。登録する項目',
@@ -376,7 +437,7 @@ export const register: Register = on => {
               additionalProperties: false,
             },
           },
-          ids: { type: 'array', items: { type: 'string' }, description: 'update のとき。B1 などの ID' },
+          ids: { type: 'array', items: { type: 'string' }, description: 'update / delete のとき。B1 などの ID' },
           status: {
             type: 'string',
             enum: [...STATUSES],
@@ -395,7 +456,7 @@ export const register: Register = on => {
     await $.command.register({
       name: COMMAND,
       description: 'Show or edit the backlog (/b, /b add, /b done, /b skip, ...)',
-      argumentHint: '[add <内容> | edit <ID> <内容> | adopt|start|done|skip|reopen <ID,...>]',
+      argumentHint: '[add <内容> | edit|group|priority|adopt|start|done|skip|reopen|delete <ID,...>]',
     })
 
     return started
@@ -425,6 +486,21 @@ export const register: Register = on => {
           counts(saved),
         ].join('\n'),
       }
+    }
+
+    if (op.op === 'delete') {
+      let outcome: ReturnType<typeof withDeleted> = ''
+      const saved = await save($, backlog => {
+        outcome = withDeleted(backlog, op.ids)
+
+        return typeof outcome === 'string' ? backlog : outcome.backlog
+      })
+      // save の中での代入は型の絞り込みに反映されない
+      const settled = outcome as ReturnType<typeof withDeleted>
+
+      if (typeof settled === 'string') return { deny: settled }
+
+      return { result: ['消しました。', ...settled.deleted.map(line), counts(saved)].join('\n') }
     }
 
     let error: string | undefined
@@ -476,17 +552,17 @@ export const register: Register = on => {
     }
 
     if (sub === 'add') {
-      const text = words.join(' ')
+      const { group, text } = splitGroup(words)
 
       if (text === '') return { text: USAGE }
 
-      const grown = withAdded(backlog, [{ group: DEFAULT_GROUP, text }])
+      const grown = withAdded(backlog, [{ group, text }])
       const id = grown.added[0]?.id
       await save($, () => grown.backlog)
 
       return {
-        text: `${id} を追加しました。`,
-        context: [`ユーザーが項目 ${id}「${text}」をリスト(backlog)に追加しました。`],
+        text: `${id} を「${group}」に追加しました。`,
+        context: [`ユーザーが項目 ${id}「${text}」をリスト(backlog)の見出し「${group}」に追加しました。`],
       }
     }
 
@@ -508,6 +584,37 @@ export const register: Register = on => {
         text: `${ids[0]} を書き換えました。`,
         context: [`ユーザーがリスト(backlog)の ${ids[0]} の本文を「${rest}」に書き換えました。`],
       }
+    }
+
+    if (sub === 'delete') {
+      // 余分な語があるときは、ID の書き間違いとみなして消さない
+      if (rest !== '') return { text: USAGE }
+
+      const outcome = withDeleted(backlog, ids)
+
+      if (typeof outcome === 'string') return { text: outcome }
+
+      await save($, () => outcome.backlog)
+
+      return {
+        text: ['消しました。', ...outcome.deleted.map(line)].join('\n'),
+        context: [`ユーザーがリスト(backlog)から ${ids.join(', ')} を消しました。`],
+      }
+    }
+
+    if (sub === 'group' || sub === 'priority') {
+      const picked = PRIORITY_WORDS.find(({ word }) => word === rest)
+
+      if (sub === 'group' ? rest === '' : picked === undefined) return { text: USAGE }
+
+      const changed = withUpdated(backlog, ids, sub === 'group' ? { group: rest } : { priority: picked?.priority })
+
+      if (typeof changed === 'string') return { text: changed }
+
+      await save($, () => changed)
+      const what = `${ids.join(', ')} の${sub === 'group' ? '見出し' : '重要度'}を「${rest}」に変えました`
+
+      return { text: `${what}。`, context: [`ユーザーがリスト(backlog)の ${what}。`] }
     }
 
     if (status === undefined) return { text: USAGE }
