@@ -91,6 +91,13 @@ const fieldsOf = (from: Record<string, unknown>): Omit<Change, 'status' | 'note'
   }
 }
 
+// ID の表記をそろえる: 大文字にし、数字だけなら B を補う(3 → B3)
+export const normalizeId = (id: string): string => {
+  const upper = id.trim().toUpperCase()
+
+  return /^\d+$/.test(upper) ? `B${upper}` : upper
+}
+
 // ツールの入力を検証して操作に直す。誤りは文字列で返す
 export const parseOp = (input: Record<string, unknown>): Op | string => {
   switch (input.op) {
@@ -137,7 +144,7 @@ export const parseOp = (input: Record<string, unknown>): Op | string => {
 
       if (Object.keys(change).length === 0) return 'update には変更する欄が必要です'
 
-      return { op: 'update', ids: ids.map(id => id.trim().toUpperCase()), change }
+      return { op: 'update', ids: ids.map(normalizeId), change }
     }
     case 'list':
       return { op: 'list' }
@@ -258,9 +265,9 @@ const USAGE = [
   '/b reopen <ID,...>       未着手に戻す',
 ].join('\n')
 
-// 1 語目の ID(B3,B5 のように半角カンマ区切り、空白なし)と、残りの文に分ける
+// 1 語目の ID(B3,B5 や 3,5 のように半角カンマ区切り、空白なし)と、残りの文に分ける
 export const splitIds = ([first = '', ...rest]: readonly string[]): { ids: string[]; rest: string } => ({
-  ids: /^b\d+(,b\d+)*$/i.test(first) ? first.toUpperCase().split(',') : [],
+  ids: /^b?\d+(,b?\d+)*$/i.test(first) ? first.split(',').map(normalizeId) : [],
   rest: rest.join(' '),
 })
 
@@ -287,19 +294,21 @@ export const suggest = (backlog: Backlog, before: string, token: string): Sugges
   const match = before.match(new RegExp(`^\\s*/${COMMAND}\\s+(\\w+)\\s+$`))
   const sub = match?.[1]?.toLowerCase() ?? ''
   // 「B3,b」のように、打ちかけのトークンにも確定した ID が入る
-  const typed = token.match(/^(?:b\d+,)+/i)?.[0] ?? ''
-  const given = typed.toUpperCase().split(',').filter(id => id !== '')
+  const typed = token.match(/^(?:b?\d+,)+/i)?.[0] ?? ''
+  const given = typed.split(',').filter(id => id !== '').map(normalizeId)
   const status = Object.hasOwn(MOVES, sub) ? MOVES[sub] : undefined
 
   // edit は 1 件だけを取る
   if (sub === 'edit' ? given.length > 0 : status === undefined) return []
 
-  const upper = token.slice(typed.length).toUpperCase()
+  // 数字だけの入力(3)も B3 として探す。打った文字と候補が違うので、一致しても候補に出す
+  const last = token.slice(typed.length)
+  const wanted = normalizeId(last)
 
   return backlog.entries
     .filter(entry => (sub === 'reopen' ? entry.status !== 'todo' : !isClosed(entry) && entry.status !== status))
-    .filter(entry => entry.id.startsWith(upper) && entry.id !== upper && !given.includes(entry.id))
-    .map(entry => ({ text: `${typed}${entry.id}`, description: entry.text }))
+    .filter(entry => entry.id.startsWith(wanted) && entry.id !== last.toUpperCase() && !given.includes(entry.id))
+    .map(entry => ({ text: [...given, entry.id].join(','), description: entry.text }))
 }
 
 // ---- システムプロンプトに足す規則 ----

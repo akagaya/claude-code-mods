@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { EMPTY, grouped, parseOp, splitIds, suggest, withAdded, withUpdated } from '../hooks/register'
+import { EMPTY, grouped, normalizeId, parseOp, splitIds, suggest, withAdded, withUpdated } from '../hooks/register'
 import type { Backlog } from '../types'
 
 const TOOL = 'mcp__backlog__items'
@@ -187,6 +187,9 @@ test('/b で一覧とペイン、サブコマンドで操作し、モデルに�
   expect(listed).toContain('- B2 [見送り・重要度中] 空配列で落ちる → 今回は対象外')
 
   expect((await run('done B9')).text).toBe('B9 はリストにありません')
+  // ID は数字だけでもよい
+  expect((await run('done 9')).text).toBe('B9 はリストにありません')
+  expect((await run('start 1,4')).text).toBe('B1, B4 を対応中にしました。')
   expect((await run('done')).text).toContain('/b done <ID,...>')
   expect((await run('constructor B1')).text).toContain('/b done <ID,...>')
 })
@@ -226,6 +229,13 @@ test('純粋関数: 入力の検証、並び順、ID の切り出し', () => {
   expect(grouped(added)[0]?.entries.map(entry => entry.id)).toEqual(['B2', 'B1'])
   // ID は 1 語目だけ。2 語目以降は ID に見えても理由として扱う
   expect(splitIds(['b1,B2', 'B3', 'と重複'])).toEqual({ ids: ['B1', 'B2'], rest: 'B3 と重複' })
+  expect(splitIds(['3,b5', '理由'])).toEqual({ ids: ['B3', 'B5'], rest: '理由' })
+  expect(normalizeId(' 3 ')).toBe('B3')
+  expect(parseOp({ op: 'update', ids: ['4'], status: 'done' })).toEqual({
+    op: 'update',
+    ids: ['B4'],
+    change: { status: 'done' },
+  })
   expect(splitIds(['B1,', 'B2']).ids).toEqual([])
   expect(splitIds(['B1、B2']).ids).toEqual([])
 })
@@ -244,6 +254,10 @@ test('/b の入力補完: サブコマンドと、状態に合う ID', () => {
   // 続けて指定するときは、指定済みの ID を除く
   expect(texts('/b done B2 ', 'b')).toEqual([])
   expect(texts('/b done ', 'B2,b')).toEqual(['B2,B3'])
+  // 数字だけでも候補に出し、B 付きの ID にそろえる
+  expect(texts('/b done ', '3')).toEqual(['B3'])
+  expect(texts('/b done ', '2,3')).toEqual(['B2,B3'])
+  expect(texts('/b done ', '1')).toEqual([])
   expect(texts('/b edit ', 'B2,b')).toEqual([])
   expect(texts('/b reopen ', 'b')).toEqual(['B1'])
   expect(texts('/b edit ', 'b')).toEqual(['B2', 'B3'])
