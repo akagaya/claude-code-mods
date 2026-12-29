@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { EMPTY, grouped, normalizeId, parseOp, splitIds, suggest, withAdded, withUpdated } from '../hooks/register'
+import { EMPTY, grouped, normalizeId, parseOp, splitGroup, splitIds, suggest, withAdded, withUpdated } from '../hooks/register'
 import type { Backlog } from '../types'
 
 const TOOL = 'mcp__backlog__items'
@@ -174,7 +174,7 @@ test('/b で一覧とペイン、サブコマンドで操作し、モデルに�
   expect(skipped.text).toBe('B1, B2 を見送りにしました。(今回は対象外)')
   expect(skipped.context).toEqual(['ユーザーがリスト(backlog)の B1, B2 を見送りにしました(今回は対象外)。'])
 
-  expect((await run('add CSV 出力')).text).toBe('B4 を追加しました。')
+  expect((await run('add CSV 出力')).text).toBe('B4 を「その他」に追加しました。')
   await run('edit B4 CSV と JSON の出力')
   await run('adopt B4')
   // 状態を戻すと、見送りの理由は消える
@@ -192,6 +192,70 @@ test('/b で一覧とペイン、サブコマンドで操作し、モデルに�
   expect((await run('start 1,4')).text).toBe('B1, B4 を対応中にしました。')
   expect((await run('done')).text).toContain('/b done <ID,...>')
   expect((await run('constructor B1')).text).toContain('/b done <ID,...>')
+})
+
+test('/b で見出しと重要度を変え、項目を消す', async ($, on) => {
+  world(on)
+  await $.session.start(START)
+  await $.tool.call({ tool: TOOL, op: 'add', items: ITEMS })
+  const run = (args: string) => $.command.run({ ...RUN, command: 'b', args })
+
+  expect((await run('add #機能案 CSV 出力')).text).toBe('B4 を「機能案」に追加しました。')
+  expect((await run('group 1,4 改善 提案')).text).toBe('B1, B4 の見出しを「改善 提案」に変えました。')
+  expect((await run('priority 4 高')).context).toEqual(['ユーザーがリスト(backlog)の B4 の重要度を「高」に変えました。'])
+  await run('priority 1 なし')
+
+  const listed = (await run('')).text ?? ''
+
+  expect(listed).toContain('改善 提案:\n- B4 [未着手・重要度高] CSV 出力\n- B1 [未着手] 重複した検証をまとめる')
+
+  // 値の誤りや余分な語があれば、何も変えない
+  for (const args of ['priority 1 最高', 'group 1', 'delete 1 2', 'delete']) {
+    expect((await run(args)).text).toContain('/b delete <ID,...>')
+  }
+  expect((await run('delete 1,9')).text).toBe('B9 はリストにありません')
+  expect((await run('')).text).toBe(listed)
+
+  const deleted = await run('delete 1,4')
+
+  expect(deleted.text).toContain('- B1 [未着手] 重複した検証をまとめる')
+  expect(deleted.context).toEqual(['ユーザーがリスト(backlog)から B1, B4 を消しました。'])
+  expect(await bandText($)).toContain('リスト 2')
+
+  // 消した ID は使い回さない
+  expect((await run('add 次')).text).toContain('B5 を')
+})
+
+test('ツールの delete は項目を消し、見つからない ID があれば何も消さない', async ($, on) => {
+  world(on)
+  await $.session.start(START)
+  await $.tool.call({ tool: TOOL, op: 'add', items: ITEMS })
+
+  const missing = await $.tool.call({ tool: TOOL, op: 'delete', ids: ['B1', 'B9'] })
+
+  expect(missing.isError === true || missing.deny !== undefined).toBe(true)
+  expect(await bandText($)).toContain('リスト 3')
+
+  const deleted = String((await $.tool.call({ tool: TOOL, op: 'delete', ids: ['1', 'B2'] })).result)
+
+  expect(deleted).toContain('- B1 [')
+  expect(deleted).toContain('- B2 [')
+  expect(await bandText($)).toContain('リスト 1')
+})
+
+test('/clear でリストが空になり、番号も最初に戻る。ほかの終わり方では残る', async ($, on) => {
+  world(on)
+  await $.session.start(START)
+  await $.tool.call({ tool: TOOL, op: 'add', items: ITEMS })
+  const end = (reason: 'clear' | 'other') => $.session.end({ reason, sessionId: 's1', resume: { id: 's1' } })
+
+  await end('other')
+  expect(await bandText($)).toContain('リスト 3')
+
+  await end('clear')
+  expect(await bandText($)).toBe('engine')
+  expect(String((await $.tool.call({ tool: TOOL, op: 'list' })).result)).toBe('リストは空です。')
+  expect(String((await $.tool.call({ tool: TOOL, op: 'add', items: ITEMS })).result)).toContain('- B1 重複した')
 })
 
 test('システムプロンプトに規則と件数を足し、ツールがなければ足さない', async ($, on) => {
@@ -219,6 +283,10 @@ test('純粋関数: 入力の検証、並び順、ID の切り出し', () => {
   expect(typeof parseOp({ op: 'update', ids: ['B1'] })).toBe('string')
   expect(typeof parseOp({ op: 'update', ids: ['B1', 'B2'], text: 'x' })).toBe('string')
   expect(typeof parseOp({ op: 'drop' })).toBe('string')
+  expect(typeof parseOp({ op: 'delete', ids: [] })).toBe('string')
+
+  expect(splitGroup(['#機能案', 'CSV', '出力'])).toEqual({ group: '機能案', text: 'CSV 出力' })
+  expect(splitGroup(['#12', 'の対応'])).toEqual({ group: 'その他', text: '#12 の対応' })
 
   // 重要度の指定がないものは最後
   const { added } = withAdded(EMPTY, [
@@ -263,5 +331,11 @@ test('/b の入力補完: サブコマンドと、状態に合う ID', () => {
   expect(texts('/b edit ', 'b')).toEqual(['B2', 'B3'])
   expect(texts('/b edit B2 ', 'b')).toEqual([])
   expect(texts('/b add ', 'b')).toEqual([])
+  // delete には完了した項目も出す
+  expect(texts('/b delete ', 'b')).toEqual(['B1', 'B2', 'B3'])
+  expect(texts('/b group ', 'b')).toEqual(['B2', 'B3'])
+  // ID の次の語には、既存の見出しと重要度
+  expect(suggest({ ...list, entries: [{ id: 'B1', group: '機能案', text: 'x', status: 'todo' }] }, '/b group 1 ', '機')).toEqual([{ text: '機能案' }])
+  expect(texts('/b priority 2,3 ', 'な')).toEqual(['なし'])
   expect(texts('/bb ', 'a')).toEqual([])
 })
